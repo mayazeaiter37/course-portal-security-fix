@@ -1,14 +1,16 @@
 from markupsafe import escape
-from flask import Blueprint, abort, render_template, request
-from flask_login import current_user, login_required
+from flask import Blueprint, render_template, request
+from flask_login import current_user
 
-from .models import Assignment, Course, Submission, db, utcnow
+from .models import Assignment, Course, Submission, db
+from .policy import (assignment_from_url, course_from_url, requires, signed_in,
+                     submission_from_url)
 
 bp = Blueprint("courses", __name__)
 
 
 @bp.get("/")
-@login_required
+@signed_in
 def dashboard():
     ids = current_user.enrolled_in | current_user.staff_of
     courses = Course.query.filter(Course.id.in_(ids)).all() if ids else []
@@ -16,21 +18,14 @@ def dashboard():
 
 
 @bp.get("/courses/<int:cid>/materials")
-@login_required
+@requires("view_material", load=course_from_url("cid"))
 def materials(cid):
-    if cid not in current_user.enrolled_in and cid not in current_user.staff_of:
-        abort(403)
     return render_template("materials.html", course=db.get_or_404(Course, cid))
 
 
 @bp.post("/assignments/<int:aid>/submit")
-@login_required
+@requires("submit", load=assignment_from_url("aid"))
 def submit(aid):
-    assignment = db.get_or_404(Assignment, aid)
-    if assignment.course_id not in current_user.enrolled_in:
-        abort(403)
-    if utcnow() >= assignment.deadline:
-        abort(403)
     sub = Submission.query.filter_by(assignment_id=aid, student_id=current_user.id).first()
     if sub is None:
         sub = Submission(assignment_id=aid, student_id=current_user.id)
@@ -41,43 +36,35 @@ def submit(aid):
 
 
 @bp.get("/submissions/<int:sid>")
-@login_required
+# A record route: a submission that is not lina's own answers 404, not 403, so
+# she cannot even learn that someone else's submission exists (IDOR, attack 4).
+@requires("view_grade", load=submission_from_url("sid"), deny=404)
 def view_submission(sid):
-    sub = Submission.query.get_or_404(sid)
+    sub = db.get_or_404(Submission, sid)
     return render_template("submission.html", sub=sub)
 
 
 @bp.post("/submissions/<int:sid>/grade")
-@login_required
+@requires("grade", load=submission_from_url("sid"))
 def grade(sid):
     sub = db.get_or_404(Submission, sid)
-    if current_user.role not in ("ta", "instructor"):
-        abort(403)
-    if sub.course_id not in current_user.staff_of:
-        abort(403)
-    if sub.released:
-        abort(403)
     sub.grade = request.form.get("grade")
     db.session.commit()
     return f"Grade for submission {sub.id} set to {escape(sub.grade)}."
 
 
 @bp.post("/submissions/<int:sid>/change")
-@login_required
+@requires("change_grade", load=submission_from_url("sid"))
 def change(sid):
     sub = db.get_or_404(Submission, sid)
-    if current_user.role != "instructor":
-        abort(403)
-    if sub.course_id not in current_user.teaches:
-        abort(403)
-    if not sub.released:
-        abort(403)
     return render_template("change_confirm.html", sub=sub,
                            grade=request.form.get("grade"))
 
 
 @bp.post("/submissions/<int:sid>/change/confirm")
-@login_required
+# Attack 6: step 2 must prove the right for ITSELF. It no longer assumes step 1
+# ran; it carries the same change_grade permission as step 1.
+@requires("change_grade", load=submission_from_url("sid"))
 def change_confirm(sid):
     sub = db.get_or_404(Submission, sid)
     if request.form.get("confirmed") == "true":
@@ -88,10 +75,9 @@ def change_confirm(sid):
 
 
 @bp.get("/gradebook/<int:cid>")
+# Attack 2: the role comes from the policy (the database), never from a cookie.
+@requires("view_gradebook", load=course_from_url("cid"))
 def gradebook(cid):
-    role = request.cookies.get("role", "student")
-    if role not in ("ta", "instructor"):
-        abort(403)
     course = db.get_or_404(Course, cid)
     subs = (Submission.query.join(Assignment)
             .filter(Assignment.course_id == cid).all())

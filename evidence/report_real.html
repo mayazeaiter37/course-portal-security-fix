@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Level 4 — Authentication &amp; Broken Access Control — Lab Report</title>
+<style>
+  @page { margin: 16mm 15mm; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+         color:#1a1f29; font-size:12px; line-height:1.55; margin:0; }
+  h1 { font-size:26px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:24px 0 8px; padding-bottom:5px;
+       border-bottom:2px solid #7a1020; color:#7a1020; }
+  h3 { font-size:13.5px; margin:16px 0 4px; color:#0b2b5c; }
+  p { margin:6px 0; }
+  code { font-family:SFMono-Regular,Menlo,Consolas,monospace; font-size:11px;
+         background:#eef1f5; padding:1px 4px; border-radius:3px; }
+  pre { font-family:SFMono-Regular,Menlo,Consolas,monospace; font-size:10.5px;
+        background:#0f1420; color:#e3e7ee; padding:12px 14px; border-radius:8px;
+        white-space:pre-wrap; word-break:break-word; line-height:1.45; }
+  table { border-collapse:collapse; width:100%; margin:8px 0; font-size:11px; }
+  th,td { border:1px solid #c7ced8; padding:5px 8px; text-align:left; vertical-align:top; }
+  th { background:#f0f3f7; }
+  .crop { max-height:300px; overflow:hidden; border:1px solid #cfd6df;
+          border-radius:6px; margin:6px 0 2px; background:#fff; }
+  .crop.tall { max-height:420px; }
+  .crop img { width:100%; display:block; }
+  .cap { font-size:10.5px; color:#596273; margin:0 0 12px; }
+  .pill { display:inline-block; font-size:10px; font-weight:700; padding:2px 8px; border-radius:4px; }
+  .red { background:#fde2e2; color:#8a1220; } .green { background:#dcfce7; color:#14532d; }
+  .pb { page-break-before:always; }
+  .meta td { border:none; padding:2px 10px 2px 0; }
+  ul { margin:6px 0 6px 18px; padding:0; } li { margin:3px 0; }
+  .small { font-size:10.5px; color:#596273; }
+  .note { background:#fff8e6; border:1px solid #f0d890; border-radius:6px; padding:8px 12px; font-size:11px; }
+</style>
+</head>
+<body>
+
+<h1>Level 4 — Authentication &amp; Broken Access Control</h1>
+<p>503M · Software Security — Prof. Khaled Dassouki · Lab report</p>
+<table class="meta">
+  <tr><td><b>Student</b></td><td>Maya Zeaiter</td>
+      <td><b>ID</b></td><td>____________</td></tr>
+  <tr><td><b>Targets</b></td><td>Meridian 127.0.0.1:5001</td>
+      <td><b>Portal</b></td><td>Course Portal 127.0.0.1:5002</td></tr>
+</table>
+<p class="small">Screenshots below are real pages of the running applications, captured in Chrome.
+Part&nbsp;1's enumeration and reset steps are API calls (POST / headers) and are shown as the exact
+request/response transcript — capture them in Burp Repeater to match the worksheet's tool.</p>
+
+<h2>Summary</h2>
+<ul>
+  <li><b>Part 1:</b> forged <code>alg:none</code> JWT accepted as admin; username enumeration; reset token = <code>md5(username+"reset")[:8]</code>.</li>
+  <li><b>Part 2:</b> all seven access-control attacks (vertical / horizontal / context).</li>
+  <li><b>Part 3:</b> a cross-site auto-POST grade change and a one-click grade release.</li>
+  <li><b>Part 4:</b> one RBAC+ABAC model in <code>portal/policy.py</code>, enforced by a <code>before_request</code> hook, plus a CSRF token. <b>53 tests pass</b> (was 16/41), with N1–N4 and 12 new tests.</li>
+  <li><b>Step 24:</b> every attack refused on the fixed portal; legitimate use still works.</li>
+</ul>
+
+<!-- ===================== PART 1 ===================== -->
+<h2 class="pb">Part 1 — Authentication (Meridian)</h2>
+
+<h3>Step 3 — Forge a token (<code>alg:none</code>) and use it <span class="pill red">attack</span></h3>
+<p>I built an unsigned token — header <code>{"alg":"none","typ":"JWT"}</code>, payload
+<code>{"user":"admin","is_staff":true,"exp":9999999999}</code>, empty signature — and sent it to
+<code>/api/whoami/</code>. It is accepted as admin with no key.</p>
+<div class="crop"><img src="screenshots_real/p1_forged_whoami_admin.png"></div>
+<p class="cap"><code>GET /api/whoami/</code> with the forged <code>Bearer</code> token → <code>{"user":"admin","is_staff":true}</code> (real Chrome JSON view).</p>
+<div class="crop"><img src="screenshots_real/p1_whoami_no_token_401.png"></div>
+<p class="cap">For contrast, <code>/api/whoami/</code> with no token → 401.</p>
+
+<h3>Step 4 — Username enumeration <span class="pill red">attack</span></h3>
+<p><code>/auth/forgot/</code> answers 200 for real users and 404 for made-up ones, leaking the account list.
+Real: <code>jdoe, admin, rmasri, tokafor</code>.</p>
+<pre>POST /auth/forgot/   username=jdoe      -> 200 {"detail":"A reset token has been generated.", ...}
+POST /auth/forgot/   username=nope_zzz  -> 404 {"detail":"No account found for nope_zzz."}</pre>
+<p class="note">Capture in Burp Intruder/Repeater (POST API). Exact transcript: <code>evidence/part1_meridian.md</code>.</p>
+
+<h3>Step 5 — Compute the reset token &amp; reset a password <span class="pill red">attack</span></h3>
+<p>The 8-hex token is <code>md5(username+"reset")[:8]</code> — confirmed for <code>jdoe</code> (<code>e66c883e</code>)
+and <code>admin</code> (<code>2e517dd9</code>). I reset jdoe with the computed token (then restored it).</p>
+<pre>computed md5("jdoe"+"reset")[:8] = e66c883e   (== the served token)
+POST /auth/reset/  username=jdoe token=e66c883e new_password=... -> 200 {"detail":"password reset"}</pre>
+<p class="note">Capture in Burp Repeater (POST API). Exact transcript: <code>evidence/part1_meridian.md</code>.</p>
+
+<h3>Fix for Part 1</h3>
+<ul>
+  <li><b>Token:</b> one algorithm only, verify every signature, reject <code>alg:none</code> and missing <code>exp</code>, keep the key out of source.</li>
+  <li><b>Enumeration:</b> identical response for real and made-up usernames.</li>
+  <li><b>Reset:</b> random, single-use, short-lived, server-stored token e-mailed to the account — not derivable from the username.</li>
+</ul>
+
+<!-- ===================== PART 2 ===================== -->
+<h2 class="pb">Part 2 — Broken access control (as <code>lina</code>)</h2>
+
+<h3>Attack 6 — Unprotected registrar console (vertical) <span class="pill red">attack</span></h3>
+<p><code>robots.txt</code> leaks <code>/registrar-x9k2</code>; lina opens it and makes herself an instructor.</p>
+<div class="crop"><img src="screenshots_real/p2_a6_2_console_open.png"></div>
+<p class="cap">The registrar console, open to lina.</p>
+<div class="crop"><img src="screenshots_real/p2_a6_4_api_me_instructor.png"></div>
+<p class="cap"><code>/api/me</code> → <code>role: instructor</code>.</p>
+
+<h3>Attack 7 — Role stored in a cookie (vertical) <span class="pill red">attack</span></h3>
+<div class="crop"><img src="screenshots_real/p2_a7_1_gradebook_403.png"></div>
+<p class="cap">Plain lina → 403 on <code>/gradebook/1</code>.</p>
+<div class="crop"><img src="screenshots_real/p2_a7_2_gradebook_200.png"></div>
+<p class="cap">After setting cookie <code>role=ta</code> → 200, the full gradebook.</p>
+
+<h3>Attack 8 — HTTP method bypass (vertical) <span class="pill red">attack</span></h3>
+<div class="crop"><img src="screenshots_real/p2_a8_1_get_release.png"></div>
+<p class="cap"><code>GET /staff/release/1</code> releases the grades (POST was blocked).</p>
+<div class="crop"><img src="screenshots_real/p2_a8_2_gradebook_released.png"></div>
+<p class="cap">Gradebook now shows A2 released.</p>
+
+<h3>Attack 9 — IDOR on submissions (horizontal) <span class="pill red">attack</span></h3>
+<div class="crop"><img src="screenshots_real/p2_a9_idor_submission3.png"></div>
+<p class="cap">lina reads submission 3 (sami's), including the private feedback.</p>
+
+<h3>Attacks 10–12 — Horizontal → vertical takeover of <code>dr_haddad</code> <span class="pill red">attack</span></h3>
+<p>lina redirects dr_haddad's e-mail to herself (<code>PUT /api/users/2/email</code>) and requests his reset; the link lands in her inbox.</p>
+<div class="crop"><img src="screenshots_real/p2_a10_1_inbox_reset_link.png"></div>
+<p class="cap">dr_haddad's reset link in lina's inbox.</p>
+<div class="crop"><img src="screenshots_real/p2_a10_2_api_me_dr_haddad.png"></div>
+<p class="cap">After resetting his password, signed in as dr_haddad — <code>/api/me</code> shows id 2, instructor.</p>
+
+<h3>Attack 13 — Multi-step bypass (context) <span class="pill red">attack</span></h3>
+<div class="crop"><img src="screenshots_real/p2_a13_gradebook_Aplus.png"></div>
+<p class="cap">Posting straight to <code>/change/confirm</code> sets lina's A1 to A+ (gradebook).</p>
+
+<h3>Attack 14 — Referer-based access control (context) <span class="pill red">attack</span></h3>
+<div class="crop"><img src="screenshots_real/p2_a14_1_materials_403.png"></div>
+<p class="cap">lina is not in CMPS 202 → 403 on its materials.</p>
+<div class="crop"><img src="screenshots_real/p2_a14_2_materials_200.png"></div>
+<p class="cap">After a forged <code>Referer</code> adds her as TA, the materials open (200).</p>
+
+<!-- ===================== PART 3 ===================== -->
+<h2 class="pb">Part 3 — Cross-site request forgery</h2>
+
+<h3>Attack 16 — Cross-site auto-POST sets a grade <span class="pill red">attack</span></h3>
+<p>dr_haddad opens lina's page (<code>attacker/grade.html</code> on :8000); it auto-submits with no click.</p>
+<div class="crop"><img src="screenshots_real/p3_a16_1_autosubmit_result.png"></div>
+<p class="cap">The forged POST goes through on the session cookie alone.</p>
+<div class="crop"><img src="screenshots_real/p3_a16_2_gradebook_Aplus.png"></div>
+<p class="cap">Submission 2 is now A+ in the gradebook.</p>
+
+<h3>Attack 17 — A single link releases the grades <span class="pill red">attack</span></h3>
+<div class="crop"><img src="screenshots_real/p3_a17_1_link_page.png"></div>
+<p class="cap">The harmless-looking link page (<code>attacker/release.html</code>).</p>
+<div class="crop"><img src="screenshots_real/p3_a17_2_released.png"></div>
+<p class="cap">One click (a GET) releases CMPS 215's grades.</p>
+
+<h3>Answers — steps 15, 16, 17</h3>
+<ul>
+  <li><b>15:</b> all three CSRF conditions hold — worthwhile action, cookie-only session, guessable parameter (<code>grade</code>). The login cookie had no <code>SameSite</code>.</li>
+  <li><b>16:</b> the browser attaches the <code>session</code> cookie to any request to the portal's origin. The pages are different <i>origins</i> but the <b>same site</b> (127.0.0.1), so <code>SameSite=Lax</code> would not stop it; the same-origin policy only hides the response, after the change already happened.</li>
+  <li><b>17:</b> a link is a top-level GET, which <code>Lax</code> still sends the cookie on — so a GET-based release slips through; the fix is POST-only + a token.</li>
+</ul>
+
+<!-- ===================== PART 4 ===================== -->
+<h2 class="pb">Part 4 — The fix</h2>
+<p>The whole model is <code>portal/policy.py</code>: each route declares the permission it needs; one
+<code>before_request</code> hook enforces authentication → CSRF → role (RBAC) → load object → condition (ABAC).</p>
+
+<h3>Step 18 — Policy table</h3>
+<table>
+<tr><th>Permission</th><th>Roles (RBAC)</th><th>Condition (ABAC)</th><th>Rule</th></tr>
+<tr><td>view_material</td><td>student, TA, instructor</td><td>course in <code>enrolled_in</code> or <code>staff_of</code></td><td>R1</td></tr>
+<tr><td>submit</td><td>student</td><td>enrolled, before deadline (+N2)</td><td>R2</td></tr>
+<tr><td>view_grade</td><td>student</td><td>own submission and released</td><td>R3</td></tr>
+<tr><td>create_assignment</td><td>instructor</td><td>course in <code>teaches</code></td><td>R4</td></tr>
+<tr><td>grade</td><td>TA, instructor</td><td>course in <code>staff_of</code>, not released (+N4)</td><td>R5</td></tr>
+<tr><td>change_grade</td><td>instructor</td><td>course in <code>teaches</code>, before deadline (+N3)</td><td>R5</td></tr>
+<tr><td>enroll</td><td>registrar</td><td>none</td><td>R6</td></tr>
+<tr><td>view_gradebook</td><td>TA, instructor, chair</td><td>staff of course; chair: same department (N1)</td><td>attack 2</td></tr>
+<tr><td>release_grades</td><td>instructor</td><td>course in <code>teaches</code></td><td>attack 3</td></tr>
+<tr><td>manage_roles</td><td>registrar</td><td>none</td><td>attack 1</td></tr>
+<tr><td>assign_staff</td><td>registrar</td><td>none</td><td>attack 7</td></tr>
+</table>
+
+<h3>Step 20 — The hook &amp; order of checks</h3>
+<p>One <code>before_request</code> guards every route: 401 for a visitor on a protected page, <b>deny any route with no rule</b>
+(a forgotten route is refused, not open), log every denial, return a short page. The role is checked <i>before</i> the
+object is loaded, so refusals do not leak whether an object exists — which is why another student's submission answers
+<b>404, not 403</b>.</p>
+
+<h3>Step 21 — Removing what a policy cannot fix</h3>
+<ul>
+  <li><b>1:</b> secret path leaked by robots.txt → now needs <code>manage_roles</code>.</li>
+  <li><b>2:</b> role from a cookie → read from the DB via <code>view_gradebook</code>; cookie removed.</li>
+  <li><b>3/8:</b> release on GET → POST-only.</li>
+  <li><b>4:</b> submission view only checked login → needs <code>view_grade</code>; non-owned → 404.</li>
+  <li><b>5:</b> client picked the e-mail target → server changes only the current user's own, rejects duplicates.</li>
+  <li><b>6:</b> step 2 assumed step 1 → now carries <code>change_grade</code> itself.</li>
+  <li><b>7:</b> trusted the Referer → needs <code>assign_staff</code>.</li>
+</ul>
+
+<h3>Step 22 — CSRF token</h3>
+<ul>
+  <li><b>Create:</b> <code>secrets.token_urlsafe(32)</code> in <code>session["csrf_token"]</code> at login (replaces any pre-login token).</li>
+  <li><b>Embed:</b> hidden <code>csrf_token</code> in every form + <code>&lt;meta name="csrf-token"&gt;</code>.</li>
+  <li><b>Check:</b> the hook rejects any unsafe request whose token/header doesn't match (<code>hmac.compare_digest</code>).</li>
+  <li><b>Cookie:</b> <code>HttpOnly</code> + <code>SameSite=Lax</code> (http-safe); <code>Secure</code> needs HTTPS (off for the lab). The token stops step 16; POST-only + token stops step 17; <code>SameSite=Lax</code> stops neither (same site).</li>
+</ul>
+
+<h3>Answer — step 12</h3>
+<p>Reusing the reset link failed (single-use); the real flaw was horizontal — lina redirected another user's mail. A single-use token doesn't help once the attacker receives the link.</p>
+
+<h3>Step 23 — Tests pass</h3>
+<pre>$ python -m pytest -q
+.....................................................                    [100%]
+53 passed in 2.9s
+
+test_policy.py 24 · test_attacks.py 9 · test_csrf.py 8 · test_extensions.py 12 (N1–N4)
+Start: 16 passed / 25 failed → now all 53 pass.</pre>
+
+<h3>The <code>can()</code> function</h3>
+<pre>def can(user, perm, obj=None, ctx=None):
+    if user is None:
+        return False
+    perms = ROLE_PERMISSIONS.get(getattr(user, "role", None), ())
+    if perm not in perms:                 # step 1 — RBAC
+        return False
+    cond = CONDITIONS.get(perm)
+    if cond is None:                      # undefined permission → deny
+        return False
+    try:
+        return bool(cond(user, obj, ctx or {}))   # step 2 — ABAC
+    except Exception:                     # a broken condition denies, never allows
+        return False</pre>
+
+<!-- ===================== STEP 24 ===================== -->
+<h2 class="pb">Step 24 — The attacks on the fixed portal</h2>
+<div class="crop"><img src="screenshots_real/s24_a6_console_403.png"></div>
+<p class="cap">Attack 6 → 403 (console needs a registrar).</p>
+<div class="crop"><img src="screenshots_real/s24_a9_idor_404.png"></div>
+<p class="cap">Attack 9 (IDOR) → 404, not 403.</p>
+<div class="crop"><img src="screenshots_real/s24_a7_gradebook_403.png"></div>
+<p class="cap">Attack 7 (role cookie) → 403.</p>
+<div class="crop"><img src="screenshots_real/s24_csrf_refused.png"></div>
+<p class="cap">CSRF auto-POST on the fixed portal → refused (403), no change.</p>
+<div class="crop"><img src="screenshots_real/s24_legit_own_submission.png"></div>
+<p class="cap">Legitimate: lina opens her own submission (200).</p>
+<div class="crop"><img src="screenshots_real/s24_legit_materials.png"></div>
+<p class="cap">Legitimate: lina opens her course materials (200).</p>
+<p class="small">Attacks 8, 10–12, 13, 14 are likewise refused — full transcript in <code>evidence/step24_fixed.md</code>.</p>
+
+<!-- ===================== N1–N4 ===================== -->
+<h2 class="pb">Extend the model — N1 to N4</h2>
+<table>
+<tr><th>Req.</th><th>Change</th><th>RBAC</th><th>ABAC</th></tr>
+<tr><td>N1</td><td>chair → <code>view_gradebook</code> (read only)</td><td>only a chair holds it</td><td>course dept = chair dept</td></tr>
+<tr><td>N2</td><td><code>submit</code> extended; new <code>Extension</code> fact</td><td>only a student holds submit</td><td>enrolled + (before deadline or extension ≤3 days)</td></tr>
+<tr><td>N3</td><td><code>change_grade</code> + <code>ctx["network"]</code></td><td>only an instructor holds it</td><td>teaches, before deadline, from campus</td></tr>
+<tr><td>N4</td><td><code>grade</code> excludes enrolled courses</td><td>TA/instructor hold grade</td><td>staff, not released, not enrolled</td></tr>
+</table>
+<p class="small">N3 reads the network from <code>request.remote_addr</code> (10.0.0.0/8, 127.0.0.0/8 = campus), never a forged header.</p>
+<table>
+<tr><th>N</th><th>Test</th><th>Expect</th></tr>
+<tr><td>N1</td><td>chair views gradebook in own dept</td><td>allow</td></tr>
+<tr><td>N1</td><td>chair cannot change grades</td><td><b>deny</b></td></tr>
+<tr><td>N1</td><td>chair cannot view other dept</td><td><b>deny</b></td></tr>
+<tr><td>N2</td><td>late submit, no extension</td><td><b>deny</b></td></tr>
+<tr><td>N2</td><td>late submit with extension (≤3d)</td><td>allow</td></tr>
+<tr><td>N2</td><td>extension past 3 days</td><td><b>deny</b></td></tr>
+<tr><td>N3</td><td>change grade from campus</td><td>allow</td></tr>
+<tr><td>N3</td><td>change grade from external</td><td><b>deny</b></td></tr>
+<tr><td>N3</td><td>forged campus header from outside</td><td><b>deny</b></td></tr>
+<tr><td>N4</td><td>enrolled TA (rana) grades own course</td><td><b>deny</b></td></tr>
+<tr><td>N4</td><td>plain TA (omar) grades</td><td>allow</td></tr>
+<tr><td>N4</td><td>newly enrolled TA grades</td><td><b>deny</b></td></tr>
+</table>
+<p class="small">All 12 in <code>tests/test_extensions.py</code>; the full suite is 53 passed.</p>
+
+</body>
+</html>

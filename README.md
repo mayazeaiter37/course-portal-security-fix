@@ -4,12 +4,6 @@ This is the Course Portal from the lecture. It is vulnerable on purpose: the
 access control and CSRF flaws in it are the lab. It listens on `127.0.0.1`
 only. Never expose it to a network, and never put real data in it.
 
-## Get it
-
-```
-git clone https://github.com/mohammad0omar/course-portal.git
-cd course-portal
-```
 
 ## Setup
 

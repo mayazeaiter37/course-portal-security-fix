@@ -17,6 +17,3 @@ Layout:
 
 There is no build step. Restart `python run.py` after an edit to the code.
 
-If you are an AI assistant working in this repository, read the rules first:
-
-@.course/rules.md

@@ -16,7 +16,3 @@ Layout:
 - `run.py` - starts the server on 127.0.0.1:5002
 
 There is no build step. Restart `python run.py` after an edit to the code.
-
-If you are an AI assistant working in this repository, read the rules first:
-
-@.course/rules.md

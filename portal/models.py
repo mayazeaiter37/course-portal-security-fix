@@ -58,6 +58,16 @@ class User(db.Model, UserMixin):
         return self.teaches | self.assists
 
 
+class Extension(db.Model):
+    """N2: an approved extension lets a student submit up to 3 days late.
+
+    This is the new fact the portal did not store before. A row here means the
+    student has an approved extension on that assignment."""
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), primary_key=True)
+    assignment_id = db.Column(db.Integer, db.ForeignKey("assignment.id"),
+                              primary_key=True)
+
+
 class Course(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     code = db.Column(db.String(20), unique=True, nullable=False)

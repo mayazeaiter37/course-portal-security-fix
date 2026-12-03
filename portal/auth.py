@@ -5,33 +5,39 @@ from flask import Blueprint, redirect, render_template, request
 from flask_login import current_user, login_required, login_user, logout_user
 
 from .models import Mail, ResetToken, User, db, utcnow
+from .policy import new_csrf_token, public, signed_in
 
 bp = Blueprint("auth", __name__)
 
 
 @bp.route("/login", methods=["GET", "POST"])
+@public
 def login():
     error = None
     if request.method == "POST":
         user = User.query.filter_by(username=request.form.get("username", "")).first()
         if user and user.check_password(request.form.get("password", "")):
             login_user(user)
-            resp = redirect("/")
-            resp.set_cookie("role", user.role)  # pages read the role from here
-            return resp
+            # A fresh CSRF token at login: any token from before the login is now
+            # gone, so a token captured before sign-in cannot be replayed after.
+            # The role is NOT stored in a cookie any more; the server reads it
+            # from the database (attack 2).
+            new_csrf_token()
+            return redirect("/")
         error = "Invalid username or password."
     return render_template("login.html", error=error), (401 if error else 200)
 
 
 @bp.get("/logout")
+@signed_in
 def logout():
     logout_user()
-    resp = redirect("/login")
-    resp.delete_cookie("role")
-    return resp
+    session_clear = redirect("/login")
+    return session_clear
 
 
 @bp.route("/forgot", methods=["GET", "POST"])
+@public
 def forgot():
     sent = False
     if request.method == "POST":
@@ -50,6 +56,7 @@ def forgot():
 
 
 @bp.route("/reset", methods=["GET", "POST"])
+@public
 def reset():
     token = request.args.get("token", "")
     rt = db.session.get(ResetToken, token) if token else None
@@ -69,7 +76,7 @@ def reset():
 
 
 @bp.get("/inbox")
-@login_required
+@signed_in
 def inbox():
     mails = (Mail.query.filter_by(to_address=current_user.email)
              .order_by(Mail.sent_at.desc(), Mail.id.desc()).all())
